@@ -29,7 +29,7 @@ fn chain_with_providers(
         chain.new_account(account)?;
     }
     Wrapper::push_from(chain, APP)
-        .init("11".repeat(32), vec![alice, bob])
+        .init([0x11; 32], vec![alice, bob])
         .get()?;
     Ok((alice, bob, bridge))
 }
@@ -63,28 +63,25 @@ fn only_the_services_own_account_initialises_it_and_only_once(
     chain.new_account(bob)?;
     assert!(refused(
         Wrapper::push_from(&chain, alice)
-            .init("11".repeat(32), vec![alice])
+            .init([0x11; 32], vec![alice])
             .get()
     )
     .contains("Signing initialization authority"));
     assert!(refused(
         Wrapper::push_from(&chain, APP)
-            .init("11".repeat(32), vec![alice, alice])
+            .init([0x11; 32], vec![alice, alice])
             .get()
     )
     .contains("Duplicate signing provider"));
-    assert!(refused(
-        Wrapper::push_from(&chain, APP)
-            .init("xyz".to_string(), vec![alice])
-            .get()
-    )
-    .contains("Deployment identity must be 32-byte hex"));
+    let mut malformed = Wrapper::pack_from(APP).init([0x11; 32], vec![alice]);
+    malformed.rawData.truncate(31);
+    assert!(push_together(&chain, vec![malformed]).is_err());
     Wrapper::push_from(&chain, APP)
-        .init("11".repeat(32), vec![alice, bob])
+        .init([0x11; 32], vec![alice, bob])
         .get()?;
     assert!(refused(
         Wrapper::push_from(&chain, APP)
-            .init("22".repeat(32), vec![alice])
+            .init([0x22; 32], vec![alice])
             .get()
     )
     .contains("already initialized"));
@@ -138,7 +135,11 @@ fn a_key_is_published_once_by_the_provider_its_owner_chose(
     let stored = Wrapper::push_from(&chain, bridge).getKey(key).get()?;
     assert_eq!(
         (stored.owner, stored.provider, stored.public_root),
-        (bridge, alice, root)
+        (
+            bridge,
+            alice,
+            signing_core::public_root_bytes(&root).unwrap().to_vec()
+        )
     );
     Ok(())
 }
@@ -153,7 +154,7 @@ fn only_the_owner_asks_and_only_the_right_signature_is_stored(
     // Before the provider has published the key there is nothing to sign with.
     assert!(refused(
         Wrapper::push_from(&chain, bridge)
-            .requestHash(key, vec![0, 9], DIGEST.to_string())
+            .requestHash(key, vec![0, 9], [0xab; 32])
             .get()
     )
     .contains("Public key is not ready"));
@@ -164,18 +165,17 @@ fn only_the_owner_asks_and_only_the_right_signature_is_stored(
 
     assert!(refused(
         Wrapper::push_from(&chain, bob)
-            .requestHash(key, vec![0, 9], DIGEST.to_string())
+            .requestHash(key, vec![0, 9], [0xab; 32])
             .get()
     )
     .contains("Only key owner may request signatures"));
-    assert!(refused(
-        Wrapper::push_from(&chain, bridge)
-            .requestHash(key, vec![0, 9], "abab".to_string())
-            .get()
-    )
-    .contains("Expected a 32-byte digest"));
+    // The digest is fixed-width in the ABI. A truncated record must be
+    // refused before the service has a chance to consume a request id.
+    let mut short = Wrapper::pack_from(bridge).requestHash(key, vec![], [0xab; 32]);
+    short.rawData.pop();
+    assert!(push_together(&chain, vec![short]).is_err());
     let request = Wrapper::push_from(&chain, bridge)
-        .requestHash(key, vec![0, 9], DIGEST.to_string())
+        .requestHash(key, vec![0, 9], [0xab; 32])
         .get()?;
     assert_eq!(request, 1);
     made_final(&chain);
@@ -183,12 +183,18 @@ fn only_the_owner_asks_and_only_the_right_signature_is_stored(
     // A signature of another digest, and one by another key, are refused.
     let of_another_digest = signing_core::sign(SEED, key, &[0, 9], &"ac".repeat(32)).unwrap();
     assert!(Wrapper::push_from(&chain, alice)
-        .publishSig(request, of_another_digest)
+        .publishSig(
+            request,
+            signing_core::signature_bytes(&of_another_digest).unwrap()
+        )
         .get()
         .is_err());
     let by_another_key = signing_core::sign(&"08".repeat(32), key, &[0, 9], DIGEST).unwrap();
     assert!(Wrapper::push_from(&chain, alice)
-        .publishSig(request, by_another_key)
+        .publishSig(
+            request,
+            signing_core::signature_bytes(&by_another_key).unwrap()
+        )
         .get()
         .is_err());
     assert!(
@@ -201,17 +207,17 @@ fn only_the_owner_asks_and_only_the_right_signature_is_stored(
     // The right one is stored, by whoever relays it, and only once.
     let signature = signing_core::sign(SEED, key, &[0, 9], DIGEST).unwrap();
     Wrapper::push_from(&chain, bob)
-        .publishSig(request, signature.clone())
+        .publishSig(request, signing_core::signature_bytes(&signature).unwrap())
         .get()?;
     let stored = Wrapper::push_from(&chain, bridge)
         .getRequest(request)
         .get()?;
     assert!(stored.complete);
-    assert_eq!(stored.signature, signature);
-    signing_core::verify(&stored.public_key, DIGEST, &stored.signature).unwrap();
+    assert_eq!(signing_core::display_bytes(&stored.signature), signature);
+    signing_core::verify_bytes(&stored.public_key, &[0xab; 32], &stored.signature).unwrap();
     assert!(refused(
         Wrapper::push_from(&chain, alice)
-            .publishSig(request, signature)
+            .publishSig(request, signing_core::signature_bytes(&signature).unwrap())
             .get()
     )
     .contains("Signature already published"));
@@ -240,7 +246,7 @@ fn a_providers_daemon_is_shown_what_waits_for_it_and_nothing_else(
         .publishKey(key, signing_core::public_key(SEED, key).unwrap())
         .get()?;
     let request = Wrapper::push_from(&chain, bridge)
-        .requestHash(key, vec![], DIGEST.to_string())
+        .requestHash(key, vec![], [0xab; 32])
         .get()?;
     chain.start_block();
 
@@ -252,7 +258,11 @@ fn a_providers_daemon_is_shown_what_waits_for_it_and_nothing_else(
 
     made_final(&chain);
     Wrapper::push_from(&chain, alice)
-        .publishSig(request, signing_core::sign(SEED, key, &[], DIGEST).unwrap())
+        .publishSig(
+            request,
+            signing_core::signature_bytes(&signing_core::sign(SEED, key, &[], DIGEST).unwrap())
+                .unwrap(),
+        )
         .get()?;
     chain.start_block();
     let for_alice = snapshot(&chain, alice);
@@ -282,7 +292,7 @@ fn a_provider_with_a_long_name_is_answered_in_the_spelling_it_asked_by(
     chain.new_account(bob)?;
     chain.new_account(bridge)?;
     Wrapper::push_from(&chain, APP)
-        .init("11".repeat(32), vec![long, bob])
+        .init([0x11; 32], vec![long, bob])
         .get()?;
     let key = Wrapper::push_from(&chain, bridge).newKey(long).get()?;
     chain.start_block();
@@ -301,7 +311,7 @@ fn a_provider_with_a_long_name_is_answered_in_the_spelling_it_asked_by(
         .publishKey(key, signing_core::public_key(SEED, key).unwrap())
         .get()?;
     let request = Wrapper::push_from(&chain, bridge)
-        .requestHash(key, vec![], DIGEST.to_string())
+        .requestHash(key, vec![], [0xab; 32])
         .get()?;
     chain.start_block();
 
@@ -314,7 +324,11 @@ fn a_provider_with_a_long_name_is_answered_in_the_spelling_it_asked_by(
 
     made_final(&chain);
     Wrapper::push_from(&chain, long)
-        .publishSig(request, signing_core::sign(SEED, key, &[], DIGEST).unwrap())
+        .publishSig(
+            request,
+            signing_core::signature_bytes(&signing_core::sign(SEED, key, &[], DIGEST).unwrap())
+                .unwrap(),
+        )
         .get()?;
     chain.start_block();
     assert_eq!(
@@ -349,8 +363,10 @@ fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> Result<(), psi
 
 /// The digest of the `n`-th request made in the test below: 32 bytes, no two
 /// alike.
-fn digest(n: u32) -> String {
-    format!("{:064x}", 0xabab_0000_0000u64 + n as u64)
+fn digest(n: u32) -> [u8; 32] {
+    let mut value = [0; 32];
+    value[24..].copy_from_slice(&(0xabab_0000_0000u64 + n as u64).to_be_bytes());
+    value
 }
 
 /// A page plus one pending request exercises the inclusive index range, page
@@ -386,9 +402,10 @@ fn completing_the_first_request_makes_the_257th_visible(
             .collect::<Vec<_>>()
     };
     assert_eq!(pending(), (first..first + 256).collect::<Vec<_>>());
-    let signature = signing_core::sign(SEED, key, &[], &digest(0)).unwrap();
+    let signature =
+        signing_core::sign(SEED, key, &[], &signing_core::display_bytes(&digest(0))).unwrap();
     Wrapper::push_from(&chain, provider)
-        .publishSig(first, signature)
+        .publishSig(first, signing_core::signature_bytes(&signature).unwrap())
         .get()?;
     assert_eq!(pending(), (first + 1..=first + 256).collect::<Vec<_>>());
     Ok(())
@@ -532,7 +549,10 @@ fn a_daemon_obtains_every_one_of_9216_waiting_requests_256_a_look(
             let signature =
                 signing_core::sign(SEED, of_key as u32, &path, r["hash"].as_str().unwrap())
                     .unwrap();
-            published.push(Wrapper::pack_from(alice).publishSig(id, signature));
+            published.push(
+                Wrapper::pack_from(alice)
+                    .publishSig(id, signing_core::signature_bytes(&signature).unwrap()),
+            );
             shown.push(id);
         }
         for group in published.chunks(64) {

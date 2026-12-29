@@ -86,6 +86,12 @@ the Bitcoin library and does not contact Bitcoin nodes or explorers.
 5. The service verifies the ECDSA signature against the derived public key and
    requested digest before storing it. Any participant can relay a valid result.
 
+The service takes a 32-byte deployment ID, a 32-byte request digest and a
+64-byte signature as fixed-size PSSZ fields. Provider keys are parsed once on publication and stored as 78-byte BIP32 public roots. Requests store the 33-byte
+compressed public key and binary signature. The public snapshot and
+command-line JSON still present these fields as hex. Use fresh storage
+and update both bridge callers with the service.
+
 Version 1 supports **secp256k1 ECDSA prehash signing**, canonical low-S signatures
 encoded as 64-byte `r || s`. The application supplies protocol-specific hash
 construction and signature encoding. For example, BTC Bridge computes BIP143

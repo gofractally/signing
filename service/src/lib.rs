@@ -14,7 +14,7 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct SigningConfig {
-        pub deployment: String,
+        pub deployment: [u8; 32],
         pub providers: Vec<AccountNumber>,
         pub next_key: u32,
         pub next_request: u64,
@@ -39,7 +39,8 @@ pub mod tables {
         pub id: u32,
         pub owner: AccountNumber,
         pub provider: AccountNumber,
-        pub public_root: String,
+        /// Empty until publication, then a serialized BIP32 public key (78 bytes).
+        pub public_root: Vec<u8>,
         pub requested_block: u32,
         pub published_block: u32,
     }
@@ -66,10 +67,10 @@ pub mod tables {
         pub key: u32,
         pub provider: AccountNumber,
         pub path: Vec<u32>,
-        pub hash: String,
-        pub public_key: String,
+        pub hash: [u8; 32],
+        pub public_key: [u8; 33],
         pub requested_block: u32,
-        pub signature: String,
+        pub signature: Vec<u8>,
         pub complete: bool,
     }
     impl HashRequest {
@@ -101,9 +102,22 @@ pub mod tables {
         }
     }
 }
+pub use signing_core::{display_bytes, display_root};
 pub use tables::*;
 fn must<T>(r: signing_core::Result<T>) -> T {
     r.unwrap_or_else(|e| abort_message(&e))
+}
+/// Borrow just the fixed fields of the host block. Its variable part can
+/// include the entire producer set. The host owns this trusted response.
+pub fn block_info() -> (u32, u32, u32) {
+    let act = psibase::services::transact::Wrapper::pack_from(get_service()).currentBlock();
+    let bytes = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
+    let block = psio::PsszView::<BlockHeader>::trusted(&bytes);
+    (
+        block.blockNum().get(),
+        block.commitNum().get(),
+        u32::from_le_bytes(block.time().bytes().try_into().unwrap()),
+    )
 }
 fn config() -> SigningConfig {
     SigningConfigTable::read()
@@ -116,7 +130,7 @@ fn config() -> SigningConfig {
 pub mod service {
     use super::*;
     #[action]
-    fn init(deployment: String, providers: Vec<AccountNumber>) {
+    fn init(deployment: [u8; 32], providers: Vec<AccountNumber>) {
         assert_eq!(
             get_sender(),
             Wrapper::SERVICE,
@@ -125,10 +139,6 @@ pub mod service {
         assert!(
             SigningConfigTable::read().get_index_pk().get(&()).is_none(),
             "Signing service already initialized"
-        );
-        assert!(
-            deployment.len() == 64 && deployment.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Deployment identity must be 32-byte hex"
         );
         assert!(
             !providers.is_empty() && providers.len() <= 32,
@@ -163,10 +173,8 @@ pub mod service {
                 id,
                 owner: get_sender(),
                 provider,
-                public_root: String::new(),
-                requested_block: psibase::services::transact::Wrapper::call()
-                    .currentBlock()
-                    .blockNum,
+                public_root: Vec::new(),
+                requested_block: block_info().0,
                 published_block: 0,
             })
             .unwrap();
@@ -188,21 +196,17 @@ pub mod service {
             "Key publication requires designated provider"
         );
         assert!(k.public_root.is_empty(), "Public key is immutable");
-        let block = psibase::services::transact::Wrapper::call().currentBlock();
-        assert!(
-            block.commitNum >= k.requested_block,
-            "Key request is not final"
-        );
-        must(signing_core::child_public(&public_root, &[]));
-        k.public_root = public_root;
-        k.published_block = block.blockNum;
+        let (block_num, commit_num, _) = block_info();
+        assert!(commit_num >= k.requested_block, "Key request is not final");
+        k.public_root = must(signing_core::public_root_bytes(&public_root)).to_vec();
+        k.published_block = block_num;
         KeyTable::read_write().put(&k).unwrap();
         if let Some(p) = PendingKeyTable::read().get_index_pk().get(&key) {
             PendingKeyTable::read_write().remove(&p);
         }
     }
     #[action]
-    fn requestHash(key: u32, path: Vec<u32>, hash: String) -> u64 {
+    fn requestHash(key: u32, path: Vec<u32>, hash: [u8; 32]) -> u64 {
         let k = KeyTable::read()
             .get_index_pk()
             .get(&key)
@@ -213,8 +217,7 @@ pub mod service {
             "Only key owner may request signatures"
         );
         assert!(!k.public_root.is_empty(), "Public key is not ready");
-        must(signing_core::valid_hash(&hash));
-        let public_key = must(signing_core::child_public(&k.public_root, &path));
+        let public_key = must(signing_core::child_public_bytes(&k.public_root, &path));
         let mut c = config();
         let id = c.next_request;
         c.next_request = c
@@ -229,10 +232,8 @@ pub mod service {
                 path,
                 hash,
                 public_key,
-                requested_block: psibase::services::transact::Wrapper::call()
-                    .currentBlock()
-                    .blockNum,
-                signature: String::new(),
+                requested_block: block_info().0,
+                signature: Vec::new(),
                 complete: false,
             })
             .unwrap();
@@ -240,21 +241,22 @@ pub mod service {
         id
     }
     #[action]
-    fn publishSig(request: u64, signature: String) {
+    fn publishSig(request: u64, signature: [u8; 64]) {
         let mut r = HashRequestTable::read()
             .get_index_pk()
             .get(&request)
             .expect("Unknown hash request");
         assert!(r.signature.is_empty(), "Signature already published");
         assert!(
-            psibase::services::transact::Wrapper::call()
-                .currentBlock()
-                .commitNum
-                >= r.requested_block,
+            block_info().1 >= r.requested_block,
             "Signing request is not final"
         );
-        must(signing_core::verify(&r.public_key, &r.hash, &signature));
-        r.signature = signature;
+        must(signing_core::verify_bytes(
+            &r.public_key,
+            &r.hash,
+            &signature,
+        ));
+        r.signature = signature.into();
         r.complete = true;
         HashRequestTable::read_write().put(&r).unwrap();
     }
