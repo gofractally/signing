@@ -1,0 +1,16 @@
+{
+  "source": "219a857e65fdca578e1084b4d76cbfa7cabbd7f6",
+  "packages": {
+    "deps/signhash": "bafybeibm4jwcfy67rlzby2qkdw6jf6kcq25rfpycepm3ak62svteawrq7e",
+    "libraries/signing": "bafybeibdjqkxphuxxwbmucgmm2ojoela4myzemepto7ajnk2ugirsgqlxa",
+    "libraries/signing-core": "bafybeiasghu2m7hpaoqoliuhp6t46ybnngkxsows5ayxf33dsmxm7a43pa"
+  },
+  "contracts": {
+    "signhash": {
+      "origin": "https://github.com/gofractally/signing.git",
+      "commit": "219a857e65fdca578e1084b4d76cbfa7cabbd7f6",
+      "tree": "bbcabd2ad5ad244de84170af48fb38eb3615508d",
+      "lockSha256": "ef4138af8cc5991c6a6858cfc78c6df925ee4ac3e82d922b75b11935fda362c5"
+    }
+  }
+}

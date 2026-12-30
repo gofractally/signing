@@ -1,8 +1,0 @@
-{
-  "entry": "tests/web.ts",
-  "rustTests": {
-    "crates": ["signing-core", "signing"],
-    "packages": ["Tokens", "Signhash"],
-    "startBlock": 0
-  }
-}
