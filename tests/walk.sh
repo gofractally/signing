@@ -62,10 +62,9 @@ step "signhash registers its schema (packages.setSchema), from the folder's serv
 # The provider: an account with a key of its own, and a custody secret.
 accounts() {
     "$PSIBASE" key generate -o "$W/provider-account.key" &&
-        P create -k "$W/provider-account.key" prova && P create -i walkapp &&
-        bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" prova && bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" walkapp
+        P create -k "$W/provider-account.key" prova && P create -i walkapp
 }
-step "a provider (prova, with its own account key) and an app (walkapp) exist and have fuel" accounts
+step "a provider (prova, with its own account key) and an app (walkapp) exist" accounts
 generate() { "$DAEMON" generate "$W/secrets" > "$W/deployment.json"; }
 step "the daemon makes the provider's custody secret, on this machine only" generate
 DEPLOYMENT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["deployment"])' "$W/deployment.json")
